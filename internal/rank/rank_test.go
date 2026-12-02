@@ -199,3 +199,72 @@ func TestApplyTieBreakByName(t *testing.T) {
 		t.Fatalf("tie-break name: got %s", rows[0].Name)
 	}
 }
+
+func TestScoreZeroWhenRequiredPhaseMissing(t *testing.T) {
+	// Fast uncached-only resolver (0 cached successes) must score 0 in ModeBlended and ModeCached.
+	noCached := rank.Input{
+		Name:      "NoCached",
+		Address:   "10.0.0.10",
+		Cached:    stats.Summary{Count: 0},
+		Uncached:  sample(500 * time.Microsecond),
+		Successes: 8,
+		Attempts:  12,
+	}
+	if s := rank.Score(noCached, rank.ModeBlended); s != 0 {
+		t.Fatalf("ModeBlended with Cached.Count==0: got %v, want 0", s)
+	}
+	if s := rank.Score(noCached, rank.ModeCached); s != 0 {
+		t.Fatalf("ModeCached with Cached.Count==0: got %v, want 0", s)
+	}
+	if s := rank.Score(noCached, rank.ModeUncached); s <= 0 {
+		t.Fatalf("ModeUncached with Uncached.Count>0: got %v, want > 0", s)
+	}
+
+	// Fast cached-only resolver (0 uncached successes) must score 0 in ModeBlended and ModeUncached.
+	noUncached := rank.Input{
+		Name:      "NoUncached",
+		Address:   "10.0.0.11",
+		Cached:    sample(500 * time.Microsecond),
+		Uncached:  stats.Summary{Count: 0},
+		Successes: 8,
+		Attempts:  12,
+	}
+	if s := rank.Score(noUncached, rank.ModeBlended); s != 0 {
+		t.Fatalf("ModeBlended with Uncached.Count==0: got %v, want 0", s)
+	}
+	if s := rank.Score(noUncached, rank.ModeUncached); s != 0 {
+		t.Fatalf("ModeUncached with Uncached.Count==0: got %v, want 0", s)
+	}
+
+	// Missing TLD phase must score 0 in ModeTLD even if P50 field were populated.
+	noTLD := rank.Input{
+		Name:      "NoTLD",
+		Address:   "10.0.0.12",
+		Cached:    sample(ms(5)),
+		Uncached:  sample(ms(10)),
+		TLD:       stats.Summary{Count: 0, P50: ms(1)},
+		Successes: 8,
+		Attempts:  12,
+	}
+	if s := rank.Score(noTLD, rank.ModeTLD); s != 0 {
+		t.Fatalf("ModeTLD with TLD.Count==0: got %v, want 0", s)
+	}
+
+	// Healthy slower resolver must outrank fast resolver missing Cached phase in ModeBlended.
+	healthy := rank.Input{
+		Name:      "Healthy",
+		Address:   "10.0.0.13",
+		Cached:    sample(ms(25)),
+		Uncached:  sample(ms(50)),
+		Successes: 12,
+		Attempts:  12,
+	}
+	rows := rank.Apply([]rank.Input{noCached, healthy}, rank.ModeBlended)
+	if rows[0].Name != "Healthy" {
+		t.Fatalf("expected Healthy #1, got %s (score=%v) vs %s (score=%v)",
+			rows[0].Name, rows[0].Score, rows[1].Name, rows[1].Score)
+	}
+	if rows[1].Score != 0 {
+		t.Fatalf("expected NoCached score 0, got %v", rows[1].Score)
+	}
+}
