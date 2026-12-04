@@ -94,7 +94,7 @@ func runOne(ctx context.Context, cfg Config, r resolvers.Resolver, domains []str
 		m.Attempts++
 		qname := uncachedName(cfg.RunID, i, domains[i%len(domains)])
 		res := cfg.Query(ctx, addr, qname, cfg.Timeout)
-		if replyOK(res) {
+		if resolutionOK(res) {
 			m.Successes++
 			uncached = append(uncached, res.RTT)
 		}
@@ -120,7 +120,7 @@ func runOne(ctx context.Context, cfg Config, r resolvers.Resolver, domains []str
 			m.Attempts++
 			qname := tldName(cfg.RunID, i)
 			res := cfg.Query(ctx, addr, qname, cfg.Timeout)
-			if replyOK(res) {
+			if resolutionOK(res) {
 				m.Successes++
 				tld = append(tld, res.RTT)
 				if len(res.Answers) > 0 {
@@ -134,7 +134,7 @@ func runOne(ctx context.Context, cfg Config, r resolvers.Resolver, domains []str
 	if cfg.CheckNX {
 		qname := fmt.Sprintf("nx-%s.invalid", cfg.RunID)
 		res := cfg.Query(ctx, addr, qname, cfg.Timeout)
-		if replyOK(res) {
+		if resolutionOK(res) {
 			m.NXChecked = true
 			if len(res.Answers) > 0 {
 				m.NXRewrite = true
@@ -144,7 +144,7 @@ func runOne(ctx context.Context, cfg Config, r resolvers.Resolver, domains []str
 
 	if cfg.CheckDNSSEC {
 		res := cfg.Query(ctx, addr, DNSSECProbeName, cfg.Timeout)
-		if replyOK(res) {
+		if dnssecReplyOK(res) {
 			m.DNSSECChecked = true
 			if res.RCode == dnsquery.RCodeServFail {
 				m.DNSSECValidate = true
@@ -164,8 +164,12 @@ func tldName(runID string, i int) string {
 	return fmt.Sprintf("c-%s-%d.com", runID, i)
 }
 
-func replyOK(res dnsquery.Result) bool {
-	return res.Err == nil
+func resolutionOK(res dnsquery.Result) bool {
+	return res.Err == nil && (res.RCode == dnsquery.RCodeNoError || res.RCode == dnsquery.RCodeNXDOMAIN)
+}
+
+func dnssecReplyOK(res dnsquery.Result) bool {
+	return res.Err == nil && (res.RCode == dnsquery.RCodeNoError || res.RCode == dnsquery.RCodeNXDOMAIN || res.RCode == dnsquery.RCodeServFail)
 }
 
 func cachedOK(res dnsquery.Result) bool {

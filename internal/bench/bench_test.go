@@ -10,6 +10,7 @@ import (
 
 	"github.com/78tacos/dns-bench/internal/bench"
 	"github.com/78tacos/dns-bench/internal/dnsquery"
+	"github.com/78tacos/dns-bench/internal/rank"
 	"github.com/78tacos/dns-bench/internal/resolvers"
 )
 
@@ -240,5 +241,122 @@ func TestUncachedAndTLDName(t *testing.T) {
 	}
 	if got := bench.TLDName("deadbeef", 3); got != "c-deadbeef-3.com" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestErrorRCodesNotCountedAsSuccesses(t *testing.T) {
+	cases := []struct {
+		name           string
+		rcode          dnsquery.RCode
+		wantDNSSECChek bool
+		wantDNSSECVal  bool
+	}{
+		{"REFUSED", dnsquery.RCodeRefused, false, false},
+		{"SERVFAIL", dnsquery.RCodeServFail, true, true},
+		{"FORMERR", dnsquery.RCodeFormErr, false, false},
+		{"NOTIMP", dnsquery.RCodeNotImpl, false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			query := func(_ context.Context, _, _ string, _ time.Duration) dnsquery.Result {
+				return dnsquery.Result{
+					RTT:   500 * time.Microsecond,
+					RCode: tc.rcode,
+				}
+			}
+			cfg := bench.Config{
+				Resolvers:   []resolvers.Resolver{{Name: tc.name, IP: "192.0.2.50", Port: "53"}},
+				Domains:     []string{"example.com"},
+				Queries:     3,
+				CheckNX:     true,
+				CheckTLD:    true,
+				CheckDNSSEC: true,
+				RunID:       "err",
+				Query:       query,
+			}
+			ms := bench.Run(context.Background(), cfg)
+			m := ms[0]
+			if m.Attempts != 9 {
+				t.Fatalf("attempts = %d, want 9", m.Attempts)
+			}
+			if m.Successes != 0 {
+				t.Fatalf("successes = %d, want 0 for %s", m.Successes, tc.name)
+			}
+			if m.Uncached.Count != 0 || m.Cached.Count != 0 || m.TLD.Count != 0 {
+				t.Fatalf("expected zero latency counts for %s, got uncached=%d cached=%d tld=%d",
+					tc.name, m.Uncached.Count, m.Cached.Count, m.TLD.Count)
+			}
+			if m.NXChecked || m.NXRewrite {
+				t.Fatalf("expected NX unchecked for %s, got checked=%v rewrite=%v", tc.name, m.NXChecked, m.NXRewrite)
+			}
+			if m.DNSSECChecked != tc.wantDNSSECChek || m.DNSSECValidate != tc.wantDNSSECVal {
+				t.Fatalf("DNSSEC flags for %s: got checked=%v validate=%v, want checked=%v validate=%v",
+					tc.name, m.DNSSECChecked, m.DNSSECValidate, tc.wantDNSSECChek, tc.wantDNSSECVal)
+			}
+		})
+	}
+}
+
+func TestFastRefusedAndServFailRankBelowHealthy(t *testing.T) {
+	healthy := &fakeDNS{
+		uncachedRTT: 40 * time.Millisecond,
+		cachedRTT:   15 * time.Millisecond,
+		tldRTT:      60 * time.Millisecond,
+	}
+	query := func(ctx context.Context, server, qname string, timeout time.Duration) dnsquery.Result {
+		switch server {
+		case "192.0.2.10:53":
+			return dnsquery.Result{RTT: 500 * time.Microsecond, RCode: dnsquery.RCodeRefused}
+		case "192.0.2.11:53":
+			return dnsquery.Result{RTT: 500 * time.Microsecond, RCode: dnsquery.RCodeServFail}
+		default:
+			return healthy.Query(ctx, server, qname, timeout)
+		}
+	}
+	cfg := bench.Config{
+		Resolvers: []resolvers.Resolver{
+			{Name: "Refuser", IP: "192.0.2.10", Port: "53"},
+			{Name: "Broken", IP: "192.0.2.11", Port: "53"},
+			{Name: "Healthy", IP: "192.0.2.12", Port: "53"},
+		},
+		Domains:  []string{"example.com"},
+		Queries:  3,
+		CheckNX:  true,
+		CheckTLD: true,
+		RunID:    "rk",
+		Query:    query,
+	}
+	ms := bench.Run(context.Background(), cfg)
+	inputs := make([]rank.Input, len(ms))
+	for i, m := range ms {
+		inputs[i] = rank.Input{
+			Name:      m.Resolver.Name,
+			Address:   m.Resolver.Addr(),
+			Cached:    m.Cached,
+			Uncached:  m.Uncached,
+			TLD:       m.TLD,
+			Successes: m.Successes,
+			Attempts:  m.Attempts,
+			NXRewrite: m.NXRewrite,
+			NXChecked: m.NXChecked,
+		}
+	}
+	for _, mode := range []rank.Mode{
+		rank.ModeBlended,
+		rank.ModeCached,
+		rank.ModeUncached,
+		rank.ModeTLD,
+		rank.ModeReliability,
+	} {
+		rows := rank.Apply(inputs, mode)
+		if rows[0].Name != "Healthy" {
+			t.Fatalf("mode %s: want Healthy ranked #1, got %s (score=%v)", mode, rows[0].Name, rows[0].Score)
+		}
+		for _, r := range rows[1:] {
+			if r.Score != 0 {
+				t.Fatalf("mode %s: broken resolver %s got non-zero score %v", mode, r.Name, r.Score)
+			}
+		}
 	}
 }

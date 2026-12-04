@@ -91,30 +91,25 @@ func Reliability(successes, attempts int) float64 {
 	return float64(successes) / float64(attempts)
 }
 
-func latencyMS(d time.Duration) float64 {
-	if d <= 0 {
+func summaryLatencyMS(s stats.Summary) float64 {
+	if s.Count <= 0 || s.P50 <= 0 {
 		return math.Inf(1)
 	}
-	return float64(d) / float64(time.Millisecond)
+	return float64(s.P50) / float64(time.Millisecond)
 }
 
-func blendedMS(cached, uncached time.Duration) float64 {
-	c, u := latencyMS(cached), latencyMS(uncached)
-	switch {
-	case math.IsInf(c, 1) && math.IsInf(u, 1):
+func blendedMS(cached, uncached stats.Summary) float64 {
+	c, u := summaryLatencyMS(cached), summaryLatencyMS(uncached)
+	if math.IsInf(c, 1) || math.IsInf(u, 1) {
 		return math.Inf(1)
-	case math.IsInf(c, 1):
-		return u
-	case math.IsInf(u, 1):
-		return c
-	default:
-		return 0.5*c + 0.5*u
 	}
+	return 0.5*c + 0.5*u
 }
 
 // Score is higher-is-better. Latency modes use reliability / milliseconds
 // so lossy resolvers drop even if their few successes were fast.
-// Blended is equal-weight cached + uncached p50 (TLD is a separate column/mode).
+// Blended is equal-weight cached + uncached p50 (TLD is a separate column/mode)
+// and requires valid samples in both phases.
 func Score(in Input, mode Mode) float64 {
 	rel := Reliability(in.Successes, in.Attempts)
 	if rel <= 0 {
@@ -123,13 +118,13 @@ func Score(in Input, mode Mode) float64 {
 	var base float64
 	switch mode {
 	case ModeBlended:
-		base = rel / blendedMS(in.Cached.P50, in.Uncached.P50)
+		base = rel / blendedMS(in.Cached, in.Uncached)
 	case ModeCached:
-		base = rel / latencyMS(in.Cached.P50)
+		base = rel / summaryLatencyMS(in.Cached)
 	case ModeUncached:
-		base = rel / latencyMS(in.Uncached.P50)
+		base = rel / summaryLatencyMS(in.Uncached)
 	case ModeTLD:
-		base = rel / latencyMS(in.TLD.P50)
+		base = rel / summaryLatencyMS(in.TLD)
 	case ModeReliability:
 		base = rel
 	default:
@@ -159,8 +154,8 @@ func Apply(inputs []Input, mode Mode) []Row {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
 		}
-		bi := blendedMS(out[i].Cached.P50, out[i].Uncached.P50)
-		bj := blendedMS(out[j].Cached.P50, out[j].Uncached.P50)
+		bi := blendedMS(out[i].Cached, out[i].Uncached)
+		bj := blendedMS(out[j].Cached, out[j].Uncached)
 		if bi != bj {
 			return bi < bj
 		}
