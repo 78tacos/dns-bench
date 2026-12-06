@@ -4,6 +4,7 @@ package resolvers
 
 import (
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -50,27 +51,36 @@ func windowsDNSServers() ([]string, error) {
 	if err := procGetNetworkParams.Find(); err != nil {
 		return nil, fmt.Errorf("GetNetworkParams: %w", err)
 	}
+	return windowsDNSServersWith(func(buf []byte, size *uint32) uintptr {
+		r1, _, _ := procGetNetworkParams.Call(
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(size)),
+		)
+		return r1
+	})
+}
 
+func windowsDNSServersWith(call func(buf []byte, size *uint32) uintptr) ([]string, error) {
 	buf := make([]byte, 1)
 	size := uint32(len(buf))
-	r1, _, callErr := procGetNetworkParams.Call(
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if r1 != 0 && r1 != errorBufferOverflow {
-		return nil, fmt.Errorf("GetNetworkParams: %w", callErr)
-	}
-	if size == 0 {
-		return nil, fmt.Errorf("GetNetworkParams: empty buffer size")
+
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		r1 := call(buf, &size)
+		if r1 == 0 {
+			break
+		}
+		if r1 != errorBufferOverflow || attempt == maxAttempts-1 {
+			return nil, fmt.Errorf("GetNetworkParams: %w", syscall.Errno(r1))
+		}
+		if size == 0 {
+			return nil, fmt.Errorf("GetNetworkParams: empty buffer size")
+		}
+		buf = make([]byte, size)
 	}
 
-	buf = make([]byte, size)
-	r1, _, callErr = procGetNetworkParams.Call(
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if r1 != 0 {
-		return nil, fmt.Errorf("GetNetworkParams: %w", callErr)
+	if uintptr(len(buf)) < unsafe.Sizeof(fixedInfo{}) {
+		return nil, fmt.Errorf("GetNetworkParams: buffer too small (%d bytes)", len(buf))
 	}
 
 	info := (*fixedInfo)(unsafe.Pointer(&buf[0]))
@@ -81,6 +91,7 @@ func windowsDNSServers() ([]string, error) {
 			ips = append(ips, s)
 		}
 	}
+	runtime.KeepAlive(buf)
 	return ips, nil
 }
 
