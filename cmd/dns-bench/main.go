@@ -127,7 +127,7 @@ func run(args []string) error {
 		fmt.Fprintf(os.Stderr, "dns-bench v%s — resolver lab for your network edge\n", version.Version)
 		fmt.Fprintf(os.Stderr, "%s\n\n", report.Disclaimer)
 		fmt.Fprintf(os.Stderr, "Probing %d resolver(s), %d timed queries × latency phases (timeout %s). Live bench needs UDP/53.\n",
-			len(probes), *queries, timeout)
+			len(probes), *queries, *timeout)
 	}
 
 	var mu sync.Mutex
