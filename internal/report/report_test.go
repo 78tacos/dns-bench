@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/78tacos/dns-bench/internal/rank"
 	"github.com/78tacos/dns-bench/internal/report"
@@ -113,5 +114,15 @@ func TestDisclaimerConstant(t *testing.T) {
 	}
 	if strings.Contains(d, "dns benchmark") == false {
 		t.Fatal("should mention GRC product name to disclaim it")
+	}
+}
+
+func TestTableTruncatesUTF8Cleanly(t *testing.T) {
+	rows := rank.Apply([]rank.Input{
+		{Name: "Résolvéur-Ünicödé-Fast", Address: "192.0.2.1:53", Successes: 1, Attempts: 1},
+	}, rank.ModeBlended)
+	tbl := report.Table(rows)
+	if !utf8.ValidString(tbl) {
+		t.Fatalf("table contains invalid UTF-8:\n%q", tbl)
 	}
 }
